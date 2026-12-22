@@ -46,9 +46,13 @@ retry() {
   return 1
 }
 
+# Trivy 0.77.0, pinned by digest: it gets the Docker socket, so a compromised
+# release must not be pulled on its own. To update, change the version and digest.
+TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+
 # trivy_prepare: everything Trivy needs from the network, once per run, before
-# the scans: its latest image and its CVE DB (refreshed when older than 24h).
-# If the pull fails, the local image is used. Fails when the DB is not ready.
+# the scans: its image (pulled only when missing) and its CVE DB (refreshed when
+# older than 24h). Fails when the DB is not ready.
 # trivy_scan REF SEVERITIES: Trivy JSON report of image REF on stdout.
 # trivy_host SEVERITIES: same for the host's OS packages (dpkg, rpm, apk...),
 # whatever the distro: Trivy rates each CVE (Debian has no severity of its own).
@@ -72,11 +76,12 @@ _trivy() {
 }
 _trivy_pull() {
   local out
-  out=$(docker pull -q aquasec/trivy:latest 2>&1) || { echo "$out" | _trivy_log "pull"; return 1; }
+  docker image inspect "$TRIVY_IMAGE" >/dev/null 2>&1 && return 0
+  out=$(docker pull -q "$TRIVY_IMAGE" 2>&1) || { echo "$out" | _trivy_log "pull"; return 1; }
 }
 trivy_prepare() {
   retry _trivy_pull
-  retry _trivy aquasec/trivy:latest image --download-db-only --quiet >/dev/null
+  retry _trivy "$TRIVY_IMAGE" image --download-db-only --quiet >/dev/null
 }
 # trivy_error: one line, the last Trivy error (for messages)
 trivy_error() {
@@ -84,11 +89,11 @@ trivy_error() {
     | grep -i 'error\|fatal\|denied\|toomany\|timeout' | tail -n 1 | cut -c1-200
 }
 trivy_scan() {
-  _trivy aquasec/trivy:latest image --quiet --scanners vuln \
+  _trivy "$TRIVY_IMAGE" image --quiet --scanners vuln \
     --severity "$2" --format json "$1"
 }
 trivy_host() {
-  _trivy -v /:/host:ro --security-opt label=disable aquasec/trivy:latest rootfs --quiet --scanners vuln \
+  _trivy -v /:/host:ro --security-opt label=disable "$TRIVY_IMAGE" rootfs --quiet --scanners vuln \
     --pkg-types os --skip-dirs /host/proc,/host/sys,/host/dev,/host/run,/host/tmp,/host/var/lib/docker,/host/var/lib/containerd,/host/mnt,/host/home,/host/srv,/host/opt \
     --severity "$1" --format json /host
 }

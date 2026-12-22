@@ -4,11 +4,23 @@ set -uo pipefail
 
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
 DIR="$WATCHDOG_DIR"
-if ! command -v regctl >/dev/null; then
-  mkdir -p "$DIR/bin"
-  curl -fsSL -o "$DIR/bin/regctl" \
-    https://github.com/regclient/regclient/releases/latest/download/regctl-linux-amd64
-  chmod +x "$DIR/bin/regctl"
+
+# regctl, pinned: bin/regctl is downloaded when missing or when it is not this
+# exact file. A regctl installed on the system is used when bin/ has none.
+# To update, change the version and the checksum.
+REGCTL_VERSION=v0.12.0
+REGCTL_SHA256=5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4
+regctl_ok() { echo "$REGCTL_SHA256  $1" | sha256sum -c - >/dev/null 2>&1; }
+if [ -e "$DIR/bin/regctl" ] || ! command -v regctl >/dev/null; then
+  if ! regctl_ok "$DIR/bin/regctl"; then
+    mkdir -p "$DIR/bin"
+    tmp="$DIR/bin/regctl.tmp"
+    curl -fsSL -o "$tmp" \
+      "https://github.com/regclient/regclient/releases/download/$REGCTL_VERSION/regctl-linux-amd64" \
+      || { rm -f "$tmp"; echo "regctl $REGCTL_VERSION: download failed"; exit 1; }
+    regctl_ok "$tmp" || { rm -f "$tmp"; echo "regctl $REGCTL_VERSION: wrong checksum, not installed"; exit 1; }
+    chmod +x "$tmp" && mv "$tmp" "$DIR/bin/regctl"
+  fi
   export PATH="$DIR/bin:$PATH"
 fi
 

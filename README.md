@@ -64,8 +64,9 @@ What this tool can access on your server, before you install it:
 - Trivy runs in a container with the Docker socket, and with `/` mounted
   read-only for the OS package scan. The `:ro` on the socket does not restrict
   the Docker API: the image has full control over Docker, so root on the host.
-- `aquasec/trivy:latest` and the latest `regctl` binary (saved in `bin/`) are
-  downloaded without a pinned version or a checksum.
+- Trivy is pinned by digest (`TRIVY_IMAGE` in `lib.sh`), and `regctl` (saved in
+  `bin/`) by version and checksum (`checks/10-images.sh`): a new release is never
+  used until you change them there. The CVE database still updates by itself.
 - `.env` holds the Telegram bot token: keep it readable by your user only.
 
 ## License
