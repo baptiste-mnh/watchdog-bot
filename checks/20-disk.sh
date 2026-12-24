@@ -19,6 +19,7 @@ df -h --output=source,target,size,avail,pcent -x tmpfs -x devtmpfs -x overlay -x
     echo "• <code>$(esc "$mount")</code>  $pcent used · $avail free of $size$flag"
   done
 
+has_docker || exit 0
 docker system df --format '{{.Type}}\t{{.Reclaimable}}' | while IFS=$'\t' read -r type reclaim; do
   size=${reclaim%% *}
   case "$size" in 0B) continue ;; esac

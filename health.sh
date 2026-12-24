@@ -31,7 +31,8 @@ problems() {
   # loops, so it is reported after HEALTH_DELAY_MIN like any other problem.
   # Docker Swarm (Dokploy) replaces a crashing task with a new container and
   # keeps only a couple of old ones: the loop is seen on the service.
-  ids=$(docker ps -aq)
+  ids=""
+  has_docker && ids=$(docker ps -aq)
   [ -n "$ids" ] && docker inspect $ids | python3 -c '
 import html, json, sys, time, calendar
 RECENT = 180                              # a crash in the last 3 minutes

@@ -21,10 +21,20 @@ export WATCHDOG_DIR
 mkdir -p "$WATCHDOG_DIR/state"
 load_env
 
+# has_docker: Docker is optional. Without it, the image and container checks are
+# skipped, and Trivy runs as a plain binary to scan the OS packages.
+has_docker() { command -v docker >/dev/null; }
+
+# cpu_arch: amd64 or arm64, to pick the right download (empty: not supported)
+cpu_arch() {
+  case "$(uname -m)" in x86_64) echo amd64 ;; aarch64|arm64) echo arm64 ;; esac
+}
+
 # running_images: one line per image of a running container:
 #   "<image ref><TAB><names, comma separated>"
 # A Docker Swarm task (e.g. Dokploy) is named after its service.
 running_images() {
+  has_docker || return 0
   docker ps --format '{{.Image}}	{{.Names}}	{{.Label "com.docker.swarm.service.name"}}' \
     | awk -F'\t' '{ print $1 "\t" ($3 != "" ? $3 : $2) }' | sort -u | awk -F'\t' '
     $1 != prev { if (prev != "") print prev "\t" names; prev = $1; names = $2; next }
@@ -49,10 +59,16 @@ retry() {
 # Trivy 0.77.0, pinned by digest: it gets the Docker socket, so a compromised
 # release must not be pulled on its own. To update, change the version and digest.
 TRIVY_IMAGE="aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+# Same version as a binary, for servers without Docker: saved in bin/, pinned by
+# the checksum of its archive. Change these with the image above.
+TRIVY_VERSION=0.77.0
+TRIVY_SHA256_amd64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+TRIVY_SHA256_arm64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+TRIVY_BIN="$WATCHDOG_DIR/bin/trivy-$TRIVY_VERSION"
 
 # trivy_prepare: everything Trivy needs from the network, once per run, before
-# the scans: its image (pulled only when missing) and its CVE DB (refreshed when
-# older than 24h). Fails when the DB is not ready.
+# the scans: its image, or its binary without Docker (fetched only when missing),
+# and its CVE DB (refreshed when older than 24h). Fails when the DB is not ready.
 # trivy_scan REF SEVERITIES: Trivy JSON report of image REF on stdout.
 # trivy_host SEVERITIES: same for the host's OS packages (dpkg, rpm, apk...),
 # whatever the distro: Trivy rates each CVE (Debian has no severity of its own).
@@ -64,11 +80,17 @@ _trivy_log() {   # _trivy_log TITLE, error output on stdin
   mv "$log.tmp" "$log"
 }
 _trivy() {
-  local err="$WATCHDOG_DIR/state/trivy-error.tmp" rc
-  flock "$WATCHDOG_DIR/state/trivy.lock" \
-    docker run --rm --pull missing \
-      -v /var/run/docker.sock:/var/run/docker.sock:ro \
-      -v trivy-cache:/root/.cache/trivy "$@" 2>"$err"
+  local err="$WATCHDOG_DIR/state/trivy-error.tmp" rc cmd
+  if has_docker; then
+    cmd=(docker run --rm --pull missing
+      -v /var/run/docker.sock:/var/run/docker.sock:ro
+      -v trivy-cache:/root/.cache/trivy)
+  else
+    # Not /tmp: it is often in RAM, too small for the CVE DB on a Raspberry Pi
+    mkdir -p "$WATCHDOG_DIR/state/tmp"
+    cmd=(env TMPDIR="$WATCHDOG_DIR/state/tmp" "$TRIVY_BIN")
+  fi
+  flock "$WATCHDOG_DIR/state/trivy.lock" "${cmd[@]}" "$@" 2>"$err"
   rc=$?
   [ "$rc" -ne 0 ] && _trivy_log "$*" < "$err"
   rm -f "$err"
@@ -79,9 +101,36 @@ _trivy_pull() {
   docker image inspect "$TRIVY_IMAGE" >/dev/null 2>&1 && return 0
   out=$(docker pull -q "$TRIVY_IMAGE" 2>&1) || { echo "$out" | _trivy_log "pull"; return 1; }
 }
+# The archive is checked before it is unpacked, and older versions are removed.
+_trivy_install() {
+  local arch name sum tmp="$WATCHDOG_DIR/bin/trivy.tmp"
+  [ -x "$TRIVY_BIN" ] && return 0
+  arch=$(cpu_arch)
+  case "$arch" in
+    amd64) name=Linux-64bit sum=$TRIVY_SHA256_amd64 ;;
+    arm64) name=Linux-ARM64 sum=$TRIVY_SHA256_arm64 ;;
+    *) echo "error: no Trivy binary for $(uname -m)" | _trivy_log "install"; return 1 ;;
+  esac
+  rm -rf "$tmp"; mkdir -p "$tmp"
+  if curl -fsSL -m 600 -o "$tmp/trivy.tar.gz" \
+      "https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION/trivy_${TRIVY_VERSION}_$name.tar.gz" \
+    && echo "$sum  $tmp/trivy.tar.gz" | sha256sum -c - >/dev/null 2>&1 \
+    && tar -xzf "$tmp/trivy.tar.gz" -C "$tmp" trivy; then
+    rm -f "$WATCHDOG_DIR"/bin/trivy-*
+    mv "$tmp/trivy" "$TRIVY_BIN"
+  fi
+  rm -rf "$tmp"
+  [ -x "$TRIVY_BIN" ] && return 0
+  echo "error: Trivy $TRIVY_VERSION download failed or wrong checksum" | _trivy_log "install"
+  return 1
+}
 trivy_prepare() {
-  retry _trivy_pull
-  retry _trivy "$TRIVY_IMAGE" image --download-db-only --quiet >/dev/null
+  if has_docker; then
+    retry _trivy_pull
+    retry _trivy "$TRIVY_IMAGE" image --download-db-only --quiet >/dev/null
+  else
+    retry _trivy_install && retry _trivy image --download-db-only --quiet >/dev/null
+  fi
 }
 # trivy_error: one line, the last Trivy error (for messages)
 trivy_error() {
@@ -93,9 +142,17 @@ trivy_scan() {
     --severity "$2" --format json "$1"
 }
 trivy_host() {
-  _trivy -v /:/host:ro --security-opt label=disable "$TRIVY_IMAGE" rootfs --quiet --scanners vuln \
-    --pkg-types os --skip-dirs /host/proc,/host/sys,/host/dev,/host/run,/host/tmp,/host/var/lib/docker,/host/var/lib/containerd,/host/mnt,/host/home,/host/srv,/host/opt \
-    --severity "$1" --format json /host
+  local root="" dir skip="" run=()
+  if has_docker; then
+    root=/host
+    run=(-v /:/host:ro --security-opt label=disable "$TRIVY_IMAGE")
+  fi
+  for dir in proc sys dev run tmp var/lib/docker var/lib/containerd mnt home srv opt; do
+    skip="$skip,$root/$dir"
+  done
+  _trivy "${run[@]}" rootfs --quiet --scanners vuln \
+    --pkg-types os --skip-dirs "${skip#,}" \
+    --severity "$1" --format json "${root:-/}"
 }
 
 # send_telegram: send stdin (Telegram HTML) to TELEGRAM_CHAT_ID, split in

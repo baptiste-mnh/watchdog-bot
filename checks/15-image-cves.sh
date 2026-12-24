@@ -8,7 +8,8 @@ set -uo pipefail
 MAX_ROWS=8
 
 rows="" clean=0 failed="" tcrit=0 thigh=0 tcnf=0
-trivy_prepare
+trivy_prepare   # also used by 30-security.sh
+has_docker || exit 0
 while IFS=$'\t' read -r ref names; do
   if ! json=$(trivy_scan "$ref" CRITICAL,HIGH); then
     failed="$failed, $names"; continue

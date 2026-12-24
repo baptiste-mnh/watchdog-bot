@@ -5,6 +5,7 @@
 set -uo pipefail
 
 . "$(cd "$(dirname "$0")/.." && pwd)/lib.sh"
+has_docker || exit 0
 
 # Swarm services with at least one running task
 running_services=$(docker ps --filter label=com.docker.swarm.service.name \

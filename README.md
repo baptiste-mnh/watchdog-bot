@@ -1,6 +1,6 @@
 # Watch Dog
 
-Health reports for a Docker server, sent to Telegram.
+Health reports for a Linux server, with or without Docker, sent to Telegram.
 
 **Daily alert** (07:07, `alert.sh`): new critical CVEs in running images and in the
 host's OS packages (Trivy, any distro). Each finding is tracked in
@@ -34,7 +34,11 @@ ones, so each public site is checked from outside and alerted once.
 
 ## Install
 
-Needs Docker, bash, curl, python3, openssl, flock.
+Needs bash, curl, python3, openssl, flock.
+
+Docker is optional. Without it (a Raspberry Pi, for example), the image and
+container checks are skipped, and Trivy runs as a binary, saved in `bin/`
+(amd64 or arm64), to scan the OS packages. No root needed.
 
 ```bash
 git clone https://github.com/baptiste-mnh/watchdog-bot.git ~/watchdog-bot && cd ~/watchdog-bot
@@ -61,10 +65,11 @@ in name order.
 
 What this tool can access on your server, before you install it:
 
-- Trivy runs in a container with the Docker socket, and with `/` mounted
+- With Docker, Trivy runs in a container with the Docker socket, and with `/` mounted
   read-only for the OS package scan. The `:ro` on the socket does not restrict
   the Docker API: the image has full control over Docker, so root on the host.
-- Trivy is pinned by digest (`TRIVY_IMAGE` in `lib.sh`), and `regctl` (saved in
+- Trivy is pinned by digest (`TRIVY_IMAGE` in `lib.sh`), its binary by version
+  and checksum (`TRIVY_VERSION`, `TRIVY_SHA256_*`), and `regctl` (saved in
   `bin/`) by version and checksum (`checks/10-images.sh`): a new release is never
   used until you change them there. The CVE database still updates by itself.
 - `.env` holds the Telegram bot token: keep it readable by your user only.
